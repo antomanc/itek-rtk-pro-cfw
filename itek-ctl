@@ -263,6 +263,10 @@ def cmd_status(ddc, as_json=False):
         print(
             f"  Apex v4.0   : ULMB Strobe={'ON (DVS-LOCK)' if ulmb_active else 'OFF (40 kHz)'} | FRC Dither={'ON (10-bit)' if dither_on else 'OFF (Pure 8-bit)'}"
         )
+    if ver >= 0x0500:
+        print(
+            "  Endgame v5  : 3x 14-bit Bank 15 HW LUTs ready (VCP 0xEC) | 250 Hz OC Mode ready"
+        )
 
 
 def main():
@@ -289,6 +293,10 @@ def main():
     sub.add_parser("dither", help="Hardware Display FRC Dither (on/off/toggle)").add_argument(
         "action", choices=["on", "off", "toggle"]
     )
+    sub.add_parser("hwlut", help="Load 14-bit Hardware Output Gamma LUT from Bank 15 (CFW v5.0)").add_argument(
+        "slot", choices=["stock", "calibrated", "gaming", "cinema"]
+    )
+    sub.add_parser("oc250", help="Engage verified 2560x1440 @ 250.00 Hz 10-bit OC mode on DP-2")
 
     sub.add_parser("shadow", help="Hardware Black Equalizer / Shadow Boost").add_argument(
         "level", choices=["normal", "boost", "max"]
@@ -370,6 +378,19 @@ def main():
                 )
             prev = s
             time.sleep(0.4)
+    if args.cmd == "oc250":
+        import subprocess as sp
+
+        sp.run(
+            [
+                "hyprctl",
+                "eval",
+                'hl.monitor({output="DP-2", mode="2560x1440@250.00", position="0x0", scale=1, transform=0, vrr=2, bitdepth=10})',
+            ],
+            check=True,
+        )
+        print("DP-2 switched to 2560x1440 @ 250.00 Hz 10-bit VRR OC!")
+        return
     if args.cmd == "lut":
         import subprocess as sp
 
@@ -446,6 +467,14 @@ def main():
             rb = ddc.get_vcp(0xED)[0] & 1
             print(f"Hardware FRC Dither: {'ON (10-bit)' if rb else 'OFF (Pure 8-bit)'}")
             return
+        if args.cmd == "hwlut":
+            ver, _ = ddc.get_vcp(0xE0)
+            if ver < 0x0500:
+                p.error("14-bit Bank 15 Hardware LUTs require CFW v5.0+")
+            idx = {"stock": 0, "calibrated": 1, "gaming": 2, "cinema": 3}[args.slot]
+            ddc.set_vcp(0xEC, idx)
+            print(f"Loaded 14-bit Hardware Output Gamma LUT: {args.slot} (slot {idx})")
+            return
         s = signal()
         if s.hdr:
             p.error("HDR metadata active. Switch to SDR before changing SDR settings.")
@@ -457,7 +486,7 @@ def main():
             print(saved)
             return
         hz = ddc.read(0xAE) / 100 if s.vrr else s.hz
-        if not 35 <= hz <= 245:
+        if not 35 <= hz <= 265:
             p.error("Unstable refresh rate")
         if args.cmd == "pause":
             cfg["paused"] = True

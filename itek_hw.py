@@ -213,7 +213,7 @@ class DDC:
             self.fd = os.open(self.bus, os.O_RDWR)
             fcntl.ioctl(self.fd, 0x0703, 0x37)
             if (
-                self.get_vcp(0xE0)[0] not in (0x0200, 0x0201, 0x0300, 0x0400)
+                self.get_vcp(0xE0)[0] not in (0x0200, 0x0201, 0x0300, 0x0400, 0x0500)
                 or self.get_vcp(0xEF)[0] & 0x7FF != 0x7FF
             ):
                 raise RuntimeError("Unrecognized CFW signature")
@@ -243,13 +243,13 @@ class DDC:
         pkt = bytes([*data, self.checksum(data, 0x6E)])
         if os.write(self.fd, pkt) != len(pkt):
             raise RuntimeError("Short DDC write")
-        time.sleep(0.06)
+        time.sleep(0.08)
 
     def set_vcp(self, vcp, value):
         self.send([0x51, 0x84, 3, vcp, value >> 8, value & 255])
 
     def get_vcp(self, vcp):
-        for attempt in range(3):
+        for attempt in range(5):
             try:
                 self.send([0x51, 0x82, 1, vcp])
                 rep = os.read(self.fd, 12)
@@ -263,7 +263,7 @@ class DDC:
                     )
                 raise RuntimeError(f"Invalid DDC reply for 0x{vcp:02X}: {rep.hex()}")
             except (OSError, RuntimeError):
-                if attempt == 2:
+                if attempt == 4:
                     raise
                 time.sleep(0.12)
 
