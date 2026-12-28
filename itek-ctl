@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""
+itek-ctl v2.0 — Full Linux Control Suite for iTek-RTK Pro CFW v2.0 (Realtek RTD2795 / ITMF27T241QHD)
+Controls native Overdrive (0..127), 14-bit Gamma (0..4), Color Effect (0..5),
+Ultra Vivid (0..3), DCR (0..1), FreeSync/HDR/PWM telemetry, hidden RGB Black Level,
+and 1-click Profiles (gaming, cinema, coding, vivid, stock)!
+"""
+
+import argparse
+import fcntl
+import os
+import sys
+import time
+
+I2C_BUS = "/dev/i2c-10"
+I2C_SLAVE = 0x0703
+DDC_ADDR = 0x37
+
+
+class DDC:
+    def __init__(self, bus=I2C_BUS):
+        self.fd = os.open(bus, os.O_RDWR)
+        fcntl.ioctl(self.fd, I2C_SLAVE, DDC_ADDR)
+
+    def close(self):
+        os.close(self.fd)
+
+    def _chk(self, data, init=0x6E):
+        c = init
+        for b in data:
+            c ^= b
+        return c
+
+    def set_vcp(self, vcp, value):
+        pkt = [0x51, 0x84, 0x03, vcp & 0xFF, (value >> 8) & 0xFF, value & 0xFF]
+        pkt.append(self._chk(pkt, 0x6E))
+        os.write(self.fd, bytes(pkt))
+        time.sleep(0.06)
+
+    def get_vcp(self, vcp):
+        pkt = [0x51, 0x82, 0x01, vcp & 0xFF]
+        pkt.append(self._chk(pkt, 0x6E))
+        os.write(self.fd, bytes(pkt))
+        time.sleep(0.06)
+        rep = os.read(self.fd, 12)
+        if len(rep) < 11 or rep[2] != 0x02 or rep[3] != 0x00 or rep[4] != (vcp & 0xFF):
+            raise RuntimeError(f"VCP 0x{vcp:02X} unsupported or bad reply: {rep.hex(' ')}")
+        mx = (rep[6] << 8) | rep[7]
+        val = (rep[8] << 8) | rep[9]
+        return val, mx
+
+
+OD_PRESETS = {"off": 0, "low": 35, "med": 63, "normal": 63, "high": 92, "fast": 108, "max": 127}
+GAMMA_NAMES = {0: "Off", 1: "1.8", 2: "2.0", 3: "2.2", 4: "2.4"}
+EFFECT_NAMES = {0: "Standard", 1: "Game", 2: "Movie", 3: "Photo", 4: "Vivid", 5: "User"}
+EFFECT_MAP = {v.lower(): k for k, v in EFFECT_NAMES.items()}
+UVIVID_NAMES = {0: "Off", 1: "Low", 2: "Medium", 3: "High"}
+UVIVID_MAP = {"off": 0, "low": 1, "med": 2, "medium": 2, "high": 3}
+
+PROFILES = {
+    "calibrated": {"od_en": 1, "od": 92, "effect": 0, "uvivid": 0, "gamma": 3, "dcr": 0, "preset": 0x05, "contrast": 52, "sharpness": 2, "bl": 76},
+    "punchy":     {"od_en": 1, "od": 92, "effect": 0, "uvivid": 1, "gamma": 3, "dcr": 0, "preset": 0x05, "contrast": 54, "sharpness": 2, "bl": 74},
+    "gaming":     {"od_en": 1, "od": 98, "effect": 1, "uvivid": 1, "gamma": 3, "dcr": 0, "preset": 0x05, "contrast": 53, "sharpness": 2, "bl": 78},
+    "cinema":     {"od_en": 1, "od": 45, "effect": 2, "uvivid": 2, "gamma": 4, "dcr": 1, "preset": 0x05, "contrast": 52, "sharpness": 2, "bl": 74},
+    "coding":     {"od_en": 1, "od": 68, "effect": 0, "uvivid": 0, "gamma": 3, "dcr": 0, "preset": 0x05, "contrast": 50, "sharpness": 2, "bl": 78},
+    "vivid":      {"od_en": 1, "od": 78, "effect": 4, "uvivid": 3, "gamma": 3, "dcr": 0, "preset": 0x05, "contrast": 54, "sharpness": 2, "bl": 74},
+    "stock":      {"od_en": 1, "od": 63, "effect": 0, "uvivid": 0, "gamma": 0, "dcr": 0, "preset": 0x05, "contrast": 50, "sharpness": 2, "bl": 80},
+}
+
+
+def cmd_status(ddc):
+    ver, _ = ddc.get_vcp(0xE0)
+    od_gain, od_max = ddc.get_vcp(0xE1)
+    od_st, _ = ddc.get_vcp(0xE2)
+    pwm, pwm_max = ddc.get_vcp(0xE3)
+    diag, _ = ddc.get_vcp(0xE4)
+    gamma, _ = ddc.get_vcp(0xE5)
+    effect, _ = ddc.get_vcp(0xE6)
+    uvivid, _ = ddc.get_vcp(0xE7)
+    dcr, _ = ddc.get_vcp(0xE8)
+    fsync, _ = ddc.get_vcp(0xE9)
+    hdr, _ = ddc.get_vcp(0xEA)
+    caps, _ = ddc.get_vcp(0xEF)
+    bri, _ = ddc.get_vcp(0x10)
+
+    hw_od_en = (od_st >> 8) & 1
+    usr_od_en = od_st & 1
+    hw_od_gain = (diag >> 8) & 0xFF
+    req_bri = diag & 0xFF
+
+    print(f"iTek-RTK Pro CFW v{ver >> 8}.{ver & 0xFF}  (caps=0x{caps:04X})")
+    print(f"  Overdrive   : {'ON' if usr_od_en else 'OFF'} (HW={'ACTIVE' if hw_od_en else 'OFF'}) | Gain={od_gain}/{od_max} (HW 0x03A3={hw_od_gain})")
+    print(f"  Backlight   : OSD={bri}% (req={req_bri}) | HW PWM0={pwm}/{pwm_max}")
+    print(f"  Picture     : Gamma={gamma} ({GAMMA_NAMES.get(gamma, '?')}) | Mode={effect} ({EFFECT_NAMES.get(effect, '?')}) | UltraVivid={uvivid} ({UVIVID_NAMES.get(uvivid, '?')})")
+    print(f"  Engines     : DCR={'ON' if dcr else 'OFF'} | FreeSync={'ON' if fsync else 'OFF'} | HDR_raw=0x{hdr:02X}")
+
+
+def main():
+    p = argparse.ArgumentParser(description="Control iTek-RTK Pro CFW v2.0 monitor features")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Show full live CFW v2.0 status")
+
+    p_od = sub.add_parser("od", help="Set native Overdrive (0..127 or off/low/med/high/fast/max)")
+    p_od.add_argument("level")
+
+    p_g = sub.add_parser("gamma", help="Set native 14-bit Gamma preset (0=Off, 1=1.8, 2=2.0, 3=2.2, 4=2.4)")
+    p_g.add_argument("val", type=int)
+
+    p_e = sub.add_parser("mode", help="Set Color Effect / Picture Mode (0..5 or standard/game/movie/photo/vivid/user)")
+    p_e.add_argument("val")
+
+    p_u = sub.add_parser("ultravivid", help="Set Ultra Vivid (0..3 or off/low/med/high)")
+    p_u.add_argument("val")
+
+    p_d = sub.add_parser("dcr", help="Set Dynamic Contrast Ratio (on/off/1/0)")
+    p_d.add_argument("val")
+
+    p_pr = sub.add_parser("profile", help="Apply 1-click profile (gaming/cinema/coding/vivid/stock)")
+    p_pr.add_argument("name", choices=sorted(PROFILES.keys()))
+
+    p_bl = sub.add_parser("blacklevel", help="Set hidden RGB black levels (0..100)")
+    p_bl.add_argument("r", type=int)
+    p_bl.add_argument("g", type=int)
+    p_bl.add_argument("b", type=int)
+
+    args = p.parse_args()
+    ddc = DDC()
+    try:
+        if args.cmd == "status":
+            cmd_status(ddc)
+        elif args.cmd == "od":
+            lv = args.level.lower()
+            if lv == "off":
+                ddc.set_vcp(0xE2, 0)
+                print("Overdrive OFF")
+            else:
+                gain = OD_PRESETS[lv] if lv in OD_PRESETS else int(lv, 0)
+                gain = max(0, min(127, gain))
+                ddc.set_vcp(0xE2, 1)
+                ddc.set_vcp(0xE1, gain)
+                print(f"Overdrive ON, gain={gain}/127")
+        elif args.cmd == "gamma":
+            v = max(0, min(4, args.val))
+            ddc.set_vcp(0xE5, v)
+            print(f"Gamma set to {v} ({GAMMA_NAMES[v]})")
+        elif args.cmd == "mode":
+            s = args.val.lower()
+            v = EFFECT_MAP[s] if s in EFFECT_MAP else max(0, min(5, int(s, 0)))
+            ddc.set_vcp(0xE6, v)
+            print(f"Color Effect set to {v} ({EFFECT_NAMES[v]})")
+        elif args.cmd == "ultravivid":
+            s = args.val.lower()
+            v = UVIVID_MAP[s] if s in UVIVID_MAP else max(0, min(3, int(s, 0)))
+            ddc.set_vcp(0xE7, v)
+            print(f"Ultra Vivid set to {v} ({UVIVID_NAMES[v]})")
+        elif args.cmd == "dcr":
+            v = 1 if args.val.lower() in ("1", "on", "true") else 0
+            ddc.set_vcp(0xE8, v)
+            print(f"DCR {'ON' if v else 'OFF'}")
+        elif args.cmd == "profile":
+            pr = PROFILES[args.name]
+            ddc.set_vcp(0xE8, pr["dcr"])
+            ddc.set_vcp(0x14, pr["preset"])
+            ddc.set_vcp(0x12, pr["contrast"])
+            ddc.set_vcp(0x87, pr["sharpness"])
+            for vcp in (0x6C, 0x6E, 0x70):
+                ddc.set_vcp(vcp, pr["bl"])
+            ddc.set_vcp(0xE5, pr["gamma"])
+            ddc.set_vcp(0xE6, pr["effect"])
+            ddc.set_vcp(0xE7, pr["uvivid"])
+            ddc.set_vcp(0xE2, pr["od_en"])
+            ddc.set_vcp(0xE1, pr["od"])
+            print(f"Applied profile '{args.name}'!")
+            cmd_status(ddc)
+        elif args.cmd == "blacklevel":
+            for vcp, val in [(0x6C, args.r), (0x6E, args.g), (0x70, args.b)]:
+                ddc.set_vcp(vcp, max(0, min(100, val)))
+            print(f"RGB Black Level set to ({args.r}, {args.g}, {args.b})")
+    finally:
+        ddc.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,12 @@
+[Unit]
+Description=iTek-RTK Pro CFW Adaptive Overdrive Daemon (Hyprland)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/bin/itek-adaptive-od
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
