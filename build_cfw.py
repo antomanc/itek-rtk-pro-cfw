@@ -517,57 +517,37 @@ def patch_edids(fw):
 
 
 def patch_boot_logo(fw):
-    """Replace stock iTek 69x16 tile map at B00:4764..4BC3 with custom ANTOMANC CFW v2.0 splash!"""
-    # 5x7 crisp pixel font for bold 69x16 banner (0x0E = solid fg, 0x03 = bg)
-    FONT = {
-        "A": [" ### ", "#   #", "#   #", "#####", "#   #", "#   #", "#   #"],
-        "N": ["#   #", "##  #", "# # #", "#  ##", "#   #", "#   #", "#   #"],
-        "T": ["#####", "  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "  #  "],
-        "O": [" ### ", "#   #", "#   #", "#   #", "#   #", "#   #", " ### "],
-        "M": ["#   #", "## ##", "# # #", "#   #", "#   #", "#   #", "#   #"],
-        "C": [" ####", "#    ", "#    ", "#    ", "#    ", "#    ", " ####"],
-        "F": ["#####", "#    ", "#    ", "#### ", "#    ", "#    ", "#    "],
-        "W": ["#   #", "#   #", "#   #", "#   #", "# # #", "## ##", "#   #"],
-        "V": ["#   #", "#   #", "#   #", "#   #", "#   #", " # # ", "  #  "],
-        "2": [" ### ", "#   #", "    #", "  ## ", " #   ", "#    ", "#####"],
-        "0": [" ### ", "#  ##", "# # #", "# # #", "##  #", "#   #", " ### "],
-        ".": ["     ", "     ", "     ", "     ", "     ", "  #  ", "  #  "],
-        " ": ["     ", "     ", "     ", "     ", "     ", "     ", "     "],
-    }
-    grid = [[0x03] * 69 for _ in range(16)]
-
-    # Top sleek accent bar (row 1)
-    for x in range(8, 61):
-        grid[1][x] = 0x0E
-
-    # Main title "ANTOMANC" centered on rows 3..9 (8 chars * 6 - 1 = 47 cols -> start x=11)
-    title = "ANTOMANC"
-    sx = (69 - (len(title) * 6 - 1)) // 2
-    for ci, ch in enumerate(title):
-        g = FONT[ch]
-        for ry in range(7):
-            for rx in range(5):
-                if g[ry][rx] == "#":
-                    grid[3 + ry][sx + ci * 6 + rx] = 0x0E
-
-    # Bottom accent bar (row 11) + compact "CFW V2.0" dots/bars on rows 12..14?
-    # Even cleaner: double sleek border on row 11 + centered "240HZ PRO" pixel tag or clean cyber frame!
-    for x in range(8, 61):
-        grid[11][x] = 0x0E
-    # Corner brackets on rows 2 & 10
-    for ry in (2, 10):
-        grid[ry][8] = 0x0E
-        grid[ry][60] = 0x0E
-    # Bottom small badge bars (row 13)
-    for x in range(24, 45):
-        if (x - 24) % 2 == 0:
-            grid[13][x] = 0x0E
+    """Replace stock iTek 69x16 tile map at B00:4764..4BC3 with official-style OMARCHY boot splash!"""
+    # 69x16 pixel-art adapted directly from /usr/share/omarchy/logo.txt (0x0E = solid fg, 0x03 = bg)
+    art = [
+        "                                                                     ",  # R00
+        "               ###                                                   ",  # R01 (Omarchy M crown)
+        "               ###                                                   ",  # R02
+        "   #####    #########    #####    #####    #####   ##   ##  ##   ##  ",  # R03
+        "  ##   ##  ##  ###  ##  ##   ##  ##   ##  ##   ##  ##   ##  ##   ##  ",  # R04
+        "  ##   ##  ##  ###  ##  ##   ##  ##   ##  ##       ##   ##  ##   ##  ",  # R05
+        "  ##   ##  ##  ###  ##  #######  ######   ##       #######  #######  ",  # R06
+        "  ##   ##  ##  ###  ##  ##   ##  ##  ##   ##       ##   ##       ##  ",  # R07
+        "  ##   ##  ##  ###  ##  ##   ##  ##   ##  ##   ##  ##   ##  ##   ##  ",  # R08
+        "  ##   ##  ##  ###  ##  ##   ##  ##   ##  ##   ##  ##   ##  ##   ##  ",  # R09
+        "   #####   ##  ###  ##  ##   ##  ##   ##   #####   ##   ##   #####   ",  # R10
+        "                                                                     ",  # R11
+        "  #################################################################  ",  # R12
+        "                                                                     ",  # R13
+        "                       # # # # # # # # # # #                         ",  # R14
+        "                                                                     ",  # R15
+    ]
+    assert len(art) == 16 and all(len(r) == 69 for r in art)
 
     pos = 0x4764
-    for r in range(16):
-        fw[pos : pos + 69] = bytes(grid[r])
+    for r, row in enumerate(art):
+        fw[pos : pos + 69] = bytes(0x0E if ch == "#" else 0x03 for ch in row)
         fw[pos + 69] = 0xFF if r == 15 else 0xFE
         pos += 70
+
+    print("\n=== CUSTOM OMARCHY BOOT LOGO PREVIEW (69x16) ===")
+    for r, row in enumerate(art):
+        print(f"R{r:02d}: |{row.replace('#', '█')}|")
 
 
 def main():

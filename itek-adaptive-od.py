@@ -63,9 +63,10 @@ def main():
             if hz > 0:
                 target = gain_for_hz(hz)
                 if target != last_gain:
+                    set_vcp(0xE5, 3)  # Keep calibrated 14-bit Gamma 2.2 active across mode switches!
                     set_vcp(0xE2, 1)
                     set_vcp(0xE1, target)
-                    print(f"DP-2 @ {hz:.1f}Hz -> Adaptive OD Gain = {target}/127", flush=True)
+                    print(f"DP-2 @ {hz:.1f}Hz -> Adaptive OD Gain = {target}/127 + Gamma 2.2", flush=True)
                     last_gain = target
         except Exception as e:
             print(f"Warn: {e}", flush=True)
