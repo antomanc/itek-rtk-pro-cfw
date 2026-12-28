@@ -1,80 +1,107 @@
 # iTek-RTK Pro CFW
 
-Open-source custom firmware patcher, 8051 banked disassembler, DisplayPort-OTA flasher, ESP32 SPI flasher, and Linux control suite for the **iTek GGF 27" WQHD 240Hz** monitor (`WAM ITMF27T241QHD` — board `VP1812 Ver.1.0`, scaler **Realtek RTD2795 / RL6410**, SPI flash **EON / cFeon EN25Q32** 4 MB).
+Custom 8051 firmware patches and Linux controls for one **iTek GGF 27″ QHD 240 Hz** monitor. The Linux service reads the actual display cadence during FreeSync, adjusts the monitor's overdrive over DisplayPort and checks the hardware gain register.
 
-> **Note:** No copyrighted OEM firmware binaries are included in this repository. Dump your own monitor's SPI flash first and apply the clean-room patcher (`build_cfw.py`) locally.
+[Guida in italiano](docs/Guida.md) · [Hyprland example](examples/hyprland/README.md) · [Optical measurements and color calibration](optical_probe/README.md) · [MIT license](LICENSE)
 
-## Features (CFW v2.0)
+| Tested hardware | Identification |
+| --- | --- |
+| Display | WAM ITMF27T241QHD, 2560 × 1440 |
+| Main board | VP1812 Ver. 1.0, Realtek RTD2795 / RL6410 |
+| Flash | EON EN25Q32, 4 MiB |
+| Host | Linux, AMDGPU, Hyprland, DisplayPort |
 
-- **Bank 2 → Bank 11 Native 8051 Extension**: Hooks the unused default slots of `RTDDdcciSetVCPFeature` (`B02:4801`) and `RTDDdcciGetVCPFeature` (`B02:6129`) into a 30-byte Bank 2 stub (`B02:FF00`) that dispatches via Realtek's native Keil bank switcher (`0x015C`) into 43.7 KB of free code space in Bank 11 (`B11:5600+`).
-- **Full Custom DDC/CI VCP Suite (`0xE0..0xEA`, `0xEF`)**:
-  | VCP | Access | Function |
-  |---|---|---|
-  | `0xE0` | RO | CFW Version (`0x0200` = v2.0) |
-  | `0xE1` | RW | Native Overdrive Gain (`0..127` → `CC80` + `1FB4` → `0x03A3`) |
-  | `0xE2` | RW | Native Overdrive Enable (`0/1`; Get returns `SH=HW 03A1.7`, `SL=User CC7F.7`) |
-  | `0xE3` | RO | Live Hardware Backlight PWM0 Duty (`MCU_FF4A`, 40 kHz flicker-free, max `120`) |
-  | `0xE4` | RO | Live Hardware OD Gain (`0x03A3`) & Requested Brightness (`0xCC57`) |
-  | `0xE5` | RW | Native 14-bit Output Gamma (`0..4`: Off / 1.8 / 2.0 / 2.2 / 2.4) |
-  | `0xE6` | RW | Native Color Effect / Picture Mode (`0..5`: Standard / Game / Movie / Photo / Vivid / User) |
-  | `0xE7` | RW | Native Ultra Vivid (`0..3`: Off / Low / Medium / High) |
-  | `0xE8` | RW | Native DCR Dynamic Contrast (`0..1`) |
-  | `0xE9` | RO | FreeSync / VRR State Telemetry (`CC79.0`) |
-  | `0xEA` | RO | HDR Mode Telemetry (`CC7A`) |
-  | `0xEF` | RO | Capability Bitmap (`0x07FF`) |
-- **EDID Repairs (all 4 embedded EDIDs in Bank 5)**:
-  - Fixes DP1/DP2 `2560x1440 @ 200Hz` DisplayID aspect ratio (`1:1` → `16:9`)
-  - Normalizes DP1/DP2/HDMI1/HDMI2 physical image height to `597 × 335 mm` with valid CEA & DisplayID checksums
-- **Custom 69×16 Boot Splash + Fast Boot**:
-  - Replaces the stock `B00:4764..4BC3` tile map with a customizable banner and cuts the 3000 ms boot delay (`B01:BC6B`) down to 1200 ms.
-- **DisplayPort-OTA Unlock**:
-  - Patches `B00:E136` and `B07:8B78` (`CLR P3.2` → `SETB P3.2`) so `WP#` stays high while software block protection (`SR = 0xBC`) remains active during normal use. Future updates flash directly over the DisplayPort cable (`/dev/i2c-10`) in seconds via `dp_ota_flash.py` — no opening the monitor ever again.
-- **Linux Control Suite**:
-  - `itek-ctl`: CLI for Overdrive, Gamma, Picture Mode, Ultra Vivid, DCR, hidden stock RGB Black Level (`VCP 0x6C/0x6E/0x70`), and 1-click profiles (`calibrated`, `punchy`, `gaming`, `cinema`, `coding`, `vivid`, `stock`).
-  - `itek-adaptive-od.py` + `itek-adaptive-od.service`: Hyprland daemon that dynamically tunes native Overdrive Gain (`0xE1`) based on active refresh rate (60 → 240 Hz).
+**Start here if the display already runs CFW v2.** The Linux installer only installs host software. A stock monitor lacks the custom controls. This repository includes source code only. Different revisions may have incompatible firmware layouts.
 
-## Quick Start
+## What worked on the test unit
 
-### 1. Initial Flash (one-time via ESP32-WROOM-32)
-Because stock firmware holds `EN25Q32` `WP#` (`P3.2`) low with `SR = 0xBC`, the very first flash requires connecting an SPI programmer (or an **ESP32-WROOM-32** running `esp32_spi_flasher/esp32_spi_flasher.ino`) to `UM1` (`cFeon EN25Q32`, SOIC-8 on the back of `VP1812`) with the monitor **unplugged from AC mains**:
+With the output mode held at 239.998 Hz, a fullscreen SDL test requested three frame rates for four seconds each. The monitor reported changing vertical frequencies through VCP `0xAE`. The table shows representative readings after the controller settled.
 
-| `EN25Q32` (`UM1`) | Signal | ESP32-WROOM-32 |
-|---|---|---|
-| Pin 1 | `/CS` | `GPIO 5` |
-| Pin 2 | `DO` (MISO) | `GPIO 19` |
-| Pin 3 | `WP#` | `GPIO 21` (driven HIGH 3.3V) |
-| Pin 4 | `GND` | `GND` |
-| Pin 5 | `DI` (MOSI) | `GPIO 23` |
-| Pin 6 | `CLK` | `GPIO 18` |
-| Pin 7 | `HOLD#` | `GPIO 22` (driven HIGH 3.3V) |
-| Pin 8 | `VCC` | `3V3` (**3.3V ONLY — never 5V!**) |
+| Test target | Monitor frequency | Hardware gain, out of 127 |
+| ---: | ---: | ---: |
+| 90 fps | 89.1 Hz | 46 |
+| 180 fps | 181.5 Hz | 81 |
+| 120 fps | 119.4 Hz | 55 |
+
+These are register readings. Measuring ghosting, overshoot and pixel settling requires an optical probe. Gain values are starting points for this panel.
+
+A separate fullscreen PQ clip switched DRM output signaling from SDR to PQ and back. This checks the signal path. Peak brightness, tone mapping and color accuracy remain unmeasured.
+
+## Run on Linux
+
+You need Python 3, libdrm, user systemd, access to the DRM card and DP AUX I²C adapter, and `~/.local/bin` on your PATH. SDL2 development files and a C compiler enable the pattern utility. The HDR launcher uses mpv with Wayland and Vulkan.
 
 ```bash
-# 1. Verify contact & double-dump full 4 MB backup
-python3 esp32_flasher.py probe
-python3 esp32_flasher.py backup4m --out backup_4mb.bin
-
-# 2. Build CFW v2.0 from your own 1 MB dump
-dd if=backup_4mb.bin of=orig_1mb.bin bs=1M count=1
-python3 build_cfw.py orig_1mb.bin cfw_v2.bin --logo "YOURNAME"
-
-# 3. Flash CFW v2.0 (includes mandatory Bank 15 self-test + bit-for-bit verify)
-python3 esp32_flasher.py flash-cfw --orig orig_1mb.bin --cfw cfw_v2.bin --backup backup_4mb.bin
-```
-
-### 2. All Future Updates (100% Over DisplayPort Cable!)
-Once DisplayPort-OTA Unlock is installed, flash new builds directly over `/dev/i2c-*`:
-```bash
-python3 dp_ota_flash.py flash --bus /dev/i2c-10 --base prev_cfw.bin --image new_cfw.bin
-```
-
-### 3. Linux CLI & Adaptive Overdrive
-```bash
+git clone https://github.com/antomanc/itek-rtk-pro-cfw.git
+cd itek-rtk-pro-cfw
+python3 -m unittest -v test_itek
 ./itek-ctl status
-./itek-ctl profile calibrated
-./itek-ctl od 98
-./itek-ctl gamma 3
+./itek-ctl save
+./install-linux.sh
 ```
 
-## Warning
-Modifying monitor firmware carries a risk of bricking your display if flash contents are corrupted or mis-flashed. Always make and verify a full 4 MB hardware backup before flashing, and use at your own risk.
+Run as your desktop user. The installer replaces the named iTek tools and user service, then enables and restarts the daemon. The daemon can immediately set gamma 2.2 and overdrive. The save command above captures your SDR settings before that happens. Each save replaces the previous snapshot.
+
+The tools select one matching DP EDID, discover its AUX bus and check the CFW version and capability bitmap before writes. The daemon and CLI share a lock. Stop the service before using a separate programming tool.
+
+### Adaptive overdrive
+
+Enable **Free Sync2** in the monitor menu and leave MPRT off for VRR testing. A fullscreen-only VRR policy normally reports inactive on the desktop. Check both the monitor flag and the driver's capability with `itek-ctl status`.
+
+The daemon interpolates a gain curve from 60 through 240 Hz. With VRR active, it uses DRM scanout timestamps, a three-sample median, hysteresis and a rate limit of roughly one adjustment per second. It checks the panel frequency and reads back the gain. This runs on the host and requires no Hyprland session variable.
+
+| Command | Effect |
+| --- | --- |
+| `itek-ctl watch` | Show the mode, measured scanout cadence, VRR and HDR flags |
+| `itek-ctl trim -6` | Lower the automatic curve if bright trails appear. Use `trim 0` to reset |
+| `itek-ctl od 68` | Hold a manual gain. `od off` disables the engine |
+| `itek-ctl pause` | Suspend automatic writes while testing the display's own controls |
+| `itek-ctl od auto` | Resume automatic control with the saved trim |
+| `journalctl --user -u itek-adaptive-od -n 20` | Inspect recent changes and readback errors |
+| `systemctl --user disable --now itek-adaptive-od` | Stop automatic adjustment and disable future starts |
+
+### Picture controls and diagnostics
+
+```bash
+itek-ctl profile neutral
+itek-ctl brightness 45
+itek-ctl undo
+itek-ctl restore
+```
+
+`undo` recalls the state before the last picture change. `restore` reads the explicit snapshot and recalculates automatic gain for the current refresh. The CLI verifies changes and attempts rollback on errors. The service suspends SDR adjustments when DRM signals HDR.
+
+- **SDR presets** include `neutral`, `day`, `night`, `gaming`, `cinema`, `coding`, `punchy`, `vivid`, `stock` and the legacy `calibrated` preset. None includes measurements of your panel. `stock` only changes picture settings.
+- **Test patterns** run with `itek-pattern vrr`, `itek-pattern motion` or `itek-pattern levels`. Start at 240 Hz for the full VRR sequence. Escape closes the test.
+- **Scanout recording** with `itek-scan 15` saves 15 seconds of DRM timestamps under `$XDG_STATE_HOME/itek/scans` (default `~/.local/state/itek/scans`). It reports median, p95 and p99 intervals between consecutive scanouts and excludes sampling gaps. These numbers cannot measure input lag.
+- **HDR playback** with `itek-hdr FILE` requests source color signaling in fullscreen mpv. Output switching depends on compositor support.
+- **Optional refresh policies** use the [Hyprland helper](examples/hyprland/README.md). `itek-ctl refresh auto` selects 144 Hz on the desktop and 240 Hz for games with a 30-second hold. `smooth` holds 240 Hz and `eco` holds 144 Hz. A physical mode change can still blank the screen.
+
+## Firmware reference
+
+[build_cfw.py](build_cfw.py) adds a bank 2 dispatcher and a bank 11 DDC/CI extension. It patches the 200 Hz aspect ratio and selected physical dimensions in embedded EDIDs, sets the Omarchy boot tile map and reduces the splash timer from 3000 to 1200 ms. This timer does not measure total boot time.
+
+| VCP | Access | Meaning |
+| --- | --- | --- |
+| `E0`, `EF` | Read | Firmware version and capabilities |
+| `E1`, `E2` | Read/write | Overdrive gain 0–127, enable and hardware status |
+| `E3`, `E4` | Read | PWM duty, gain at register `0x03A3` and requested brightness |
+| `E5` | Read/write | Gamma preset, off or 1.8 / 2.0 / 2.2 / 2.4 |
+| `E6`, `E7`, `E8` | Read/write | Picture mode, Ultra Vivid, dynamic contrast |
+| `E9`, `EA` | Read | FreeSync setting and raw HDR-related byte. Check DRM separately for active signaling |
+
+### Offline build
+
+Keep a verified, complete 4 MiB backup elsewhere. Supply a separate 1 MiB image of the matching original code for this board. A successful build alone cannot establish compatibility.
+
+```bash
+python3 build_cfw.py original-1MiB.bin cfw-v2.bin
+```
+
+The builder refuses an existing output path. The default splash is embedded in `patch_boot_logo()`. [dis8051.py](dis8051.py) decodes banked instructions.
+
+### Experimental and recovery tools
+
+- [native_od.py](native_od.py) generates a **separate, unflashed** 184-byte selector for one exact v2 image. It targets two inferred initialization paths, without continuous VRR tracking. The offline tests exercise all 65,536 input words in isolation. Boot behavior remains unverified.
+- [optical_probe](optical_probe/README.md) contains an independent ESP32 sketch and single-transition CSV analyzer. The sketch was compiled and the analyzer tested with synthetic data. Optical validation is pending.
+- [Hardware notes](docs/hardware.md) describe the SPI programmer and DisplayPort updater. **Both can erase flash.** A failed boot may require opening the display and recovering it with an external programmer. There is no verified independent cable-only recovery path.

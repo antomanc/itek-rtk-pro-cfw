@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Measure intervals between adjacent DRM scanouts, excluding missed samples."""
+
+import argparse
+import csv
+import ctypes as c
+import os
+import statistics
+import time
+from datetime import datetime
+
+from itek_hw import STATE, drm, signal
+
+
+def capture(duration):
+    current = signal()
+    card = current.path.name.split("-")[0]
+    fd = os.open("/dev/dri/" + card, os.O_RDONLY)
+    seq, ns = c.c_uint64(), c.c_uint64()
+    start = time.monotonic()
+    check = start + 0.2
+    prev = None
+    skipped = 0
+    rows = []
+    try:
+        while time.monotonic() - start < duration:
+            if time.monotonic() >= check:
+                updated = signal()
+                if current.key() != updated.key():
+                    prev = None
+                current = updated
+                check = time.monotonic() + 0.2
+            if drm.drmCrtcGetSequence(fd, current.crtc, c.byref(seq), c.byref(ns)):
+                raise RuntimeError("CRTC unavailable")
+            if prev and seq.value != prev[0]:
+                diff = seq.value - prev[0]
+                ms = (ns.value - prev[1]) / 1e6
+                if diff == 1 and ms > 0:
+                    rows.append(
+                        (
+                            round(time.monotonic() - start, 4),
+                            seq.value,
+                            ms,
+                            current.hz,
+                            current.vrr,
+                            current.hdr,
+                        )
+                    )
+                elif diff > 1:
+                    skipped += diff - 1
+            prev = (seq.value, ns.value)
+            time.sleep(0.001)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        os.close(fd)
+    return rows, skipped
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("seconds", type=int, nargs="?", default=15)
+    args = p.parse_args()
+    if not 1 <= args.seconds <= 600:
+        p.error("duration must be 1..600 s")
+    rows, missed = capture(args.seconds)
+    if not rows:
+        raise SystemExit("No consecutive timestamps")
+    path = STATE / "scans" / datetime.now().strftime("%Y%m%d-%H%M%S.csv")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            ["elapsed_s", "drm_sequence", "interval_ms", "mode_hz", "vrr", "hdr"]
+        )
+        writer.writerows(rows)
+    for mode in sorted({tuple(r[3:]) for r in rows}):
+        times = sorted(r[2] for r in rows if tuple(r[3:]) == mode)
+        print(
+            f"Mode {mode[0]:g} Hz VRR={mode[1]} HDR={mode[2]} | n={len(times)} "
+            f"median={statistics.median(times):.3f} ms p95={times[int((len(times) - 1) * 0.95)]:.3f} ms "
+            f"p99={times[int((len(times) - 1) * 0.99)]:.3f} ms"
+        )
+    print(
+        f"Unsampled sequence numbers: {missed}. Scanouts only, not app FPS or input latency."
+    )
+    print(path)

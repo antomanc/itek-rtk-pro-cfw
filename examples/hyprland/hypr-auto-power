@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Optional example for a 2560x1440 iTek at 0x0 on DP-2, scale 1.
+Check the layout before enabling. CPU/GPU policy changes require opt-in.
+"""
+
+import json
+import os
+import signal
+import select
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GPU_DPM_PATH = os.environ.get("ITEK_GPU_DPM_PATH")
+POWER_PROFILES = os.environ.get("ITEK_POWER_PROFILES") == "1"
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "itek"
+OVERRIDE_PATH = STATE / "power-override"
+PRIMARY_MONITOR = "DP-2"
+
+MONITOR_DESKTOP = (
+    "hl.monitor({ output = 'DP-2', mode = '2560x1440@143.97', "
+    "position = '0x0', scale = 1, transform = 0, vrr = 2, bitdepth = 10 })"
+)
+MONITOR_GAMING = (
+    "hl.monitor({ output = 'DP-2', mode = '2560x1440@240', "
+    "position = '0x0', scale = 1, transform = 0, vrr = 2, bitdepth = 10 })"
+)
+
+# Window classes that always trigger Gaming mode (even windowed/borderless)
+GAME_CLASS_PREFIXES = (
+    "steam_app_",
+    "gamescope",
+    "minecraft",
+    "prismlauncher",
+    "lutris",
+    "heroic",
+    "retroarch",
+    "yuzu",
+    "ryujinx",
+    "dolphin-emu",
+    "pcsx2",
+    "rpcs3",
+    "cemu",
+    "osu!",
+    "factorio",
+    "cs2",
+    "dota2",
+    "hl2_linux",
+)
+
+# Window classes that need full GPU clocks without switching monitor to 240Hz
+COMPUTE_CLASS_SUBSTRINGS = (
+    "lm studio",
+    "lm-studio",
+    "upscayl",
+    "blender",
+    "davinci",
+    "resolve",
+    "obs",
+    "com.obsproject.studio",
+)
+
+# Fullscreen windows on DP-2 that are NOT games
+NON_GAME_FULLSCREEN_SUBSTRINGS = (
+    "brave",
+    "chrom",
+    "firefox",
+    "zen",
+    "vivaldi",
+    "librewolf",
+    "mpv",
+    "vlc",
+    "celluloid",
+    "totem",
+    "foot",
+    "alacritty",
+    "kitty",
+    "ghostty",
+    "wezterm",
+    "code",
+    "antigravity",
+    "cursor",
+    "zed",
+    "obsidian",
+    "libreoffice",
+    "evince",
+    "zathura",
+    "okular",
+    "imv",
+    "feh",
+    "omaview",
+    "folio",
+    "plain",
+    "spotify",
+    "legcord",
+    "discord",
+    "slack",
+    "telegram",
+)
+
+RELEVANT_EVENTS = (
+    "openwindow>>",
+    "closewindow>>",
+    "fullscreen>>",
+    "activewindow>>",
+    "movewindow>>",
+    "monitoradded>>",
+    "configreloaded>>",
+    "monitorremoved>>",
+)
+
+REFRESH_PATH = STATE / "refresh"
+last_mode = None
+hold_until = 0.0
+current_state = None
+running = True
+
+
+def log(msg: str) -> None:
+    print(f"[hypr-auto-power] {msg}", flush=True)
+
+
+def set_dpm(level: str) -> None:
+    if not GPU_DPM_PATH:
+        return
+    try:
+        if Path(GPU_DPM_PATH).read_text().strip() != level:
+            Path(GPU_DPM_PATH).write_text(f"{level}\n")
+    except OSError as e:
+        log(f"Warning: cannot set GPU DPM to {level}: {e}")
+
+
+def set_power_profile(profile: str) -> None:
+    if not POWER_PROFILES:
+        return
+    try:
+        subprocess.run(
+            ["powerprofilesctl", "set", profile],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except Exception:
+        pass
+
+
+def update_refresh(state, force=False):
+    global hold_until, last_mode
+    now = time.monotonic()
+    try:
+        policy = REFRESH_PATH.read_text().strip()
+    except OSError:
+        policy = "auto"
+    if policy != "auto" or state == "gaming":
+        hold_until = 0
+    elif current_state == "gaming" and not hold_until:
+        hold_until = now + 30
+    high = policy == "smooth" or (
+        policy == "auto" and (state == "gaming" or now < hold_until)
+    )
+    hz = 240 if high else 144
+    if not force and hz == last_mode:
+        return
+    try:
+        outputs = json.loads(
+            subprocess.check_output(["hyprctl", "monitors", "-j"], timeout=3)
+        )
+        m = next((o for o in outputs if o["name"] == PRIMARY_MONITOR), None)
+        if not m or m["model"] != "ITMF27T241QHD" or not m.get("dpmsStatus"):
+            last_mode = None
+            return
+        if m.get("colorManagementPreset") != "srgb":
+            last_mode = None
+            return
+        if abs(m["refreshRate"] - hz) > 0.5:
+            expr = MONITOR_GAMING if high else MONITOR_DESKTOP
+            result = subprocess.check_output(
+                ["hyprctl", "eval", expr], text=True, timeout=5
+            )
+            if result.strip() != "ok":
+                raise RuntimeError(result.strip())
+            log(f"DP-2 -> {hz} Hz ({policy})")
+        last_mode = hz
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        log(f"Refresh change failed: {exc}")
+        last_mode = None
+
+
+def is_wine_or_proton_pid(pid: int) -> bool:
+    if not pid or pid <= 1:
+        return False
+    try:
+        cmdline = (
+            Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "ignore").lower()
+        )
+        if any(
+            tok in cmdline
+            for tok in (".exe", "wine", "proton", "umu-run", "reaper", "steamlaunch")
+        ):
+            return True
+        # Check parent process too
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        if ppid > 1:
+            pcmd = (
+                Path(f"/proc/{ppid}/cmdline")
+                .read_bytes()
+                .decode("utf-8", "ignore")
+                .lower()
+            )
+            if any(
+                tok in pcmd
+                for tok in ("wine", "proton", "reaper", "gamescope", "umu-run")
+            ):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def get_primary_monitor_id() -> int:
+    try:
+        out = subprocess.check_output(["hyprctl", "monitors", "-j"], timeout=3)
+        for m in json.loads(out):
+            if m.get("name") == PRIMARY_MONITOR:
+                return int(m.get("id", 0))
+    except Exception:
+        pass
+    return 0
+
+
+def detect_desired_state() -> str:
+    # Optional manual override via the user state directory
+    if OVERRIDE_PATH.exists():
+        val = OVERRIDE_PATH.read_text().strip().lower()
+        if val in ("gaming", "desktop", "compute"):
+            return val
+
+    try:
+        out = subprocess.check_output(["hyprctl", "clients", "-j"], timeout=3)
+        clients = json.loads(out)
+    except Exception:
+        return "desktop"
+
+    primary_id = get_primary_monitor_id()
+    compute_active = False
+
+    for c in clients:
+        cls = (c.get("class") or "").lower()
+        init_cls = (c.get("initialClass") or "").lower()
+        title = (c.get("title") or "").lower()
+        pid = int(c.get("pid") or 0)
+        fullscreen = int(c.get("fullscreen") or 0)
+        mon = int(c.get("monitor") if c.get("monitor") is not None else -1)
+
+        # 1. Explicit game classes (windowed or fullscreen)
+        if cls.startswith(GAME_CLASS_PREFIXES) or init_cls.startswith(
+            GAME_CLASS_PREFIXES
+        ):
+            return "gaming"
+
+        # 2. Wine / Proton / Steam reaper process
+        if is_wine_or_proton_pid(pid):
+            return "gaming"
+
+        # 3. Fullscreen on primary monitor (excluding browsers, players, editors, terminals)
+        if fullscreen >= 1 and mon == primary_id and cls:
+            if not any(
+                ex in cls or ex in init_cls for ex in NON_GAME_FULLSCREEN_SUBSTRINGS
+            ):
+                return "gaming"
+
+        # 4. Heavy GPU compute/creative apps (keep 144Hz, unlock GPU clocks)
+        if any(sub in cls or sub in title for sub in COMPUTE_CLASS_SUBSTRINGS):
+            compute_active = True
+
+    return "compute" if compute_active else "desktop"
+
+
+def apply_state(state: str) -> None:
+    global current_state
+    if state == current_state:
+        update_refresh(state)
+        return
+
+    log(f"Switching mode: {current_state} -> {state}")
+    if state == "gaming":
+        set_dpm("auto")
+        set_power_profile("performance")
+    elif state == "compute":
+        set_dpm("auto")
+        set_power_profile("balanced")
+    else:  # desktop
+        set_dpm("low")
+        set_power_profile("balanced")
+
+    update_refresh(state)
+    current_state = state
+
+
+def find_hypr_socket() -> Path:
+    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if sig:
+        sock = runtime_dir / "hypr" / sig / ".socket2.sock"
+        if sock.exists():
+            return sock
+
+    hypr_dir = runtime_dir / "hypr"
+    if hypr_dir.exists():
+        candidates = sorted(
+            hypr_dir.glob("*/.socket2.sock"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if candidates:
+            os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = candidates[0].parent.name
+            return candidates[0]
+
+    raise FileNotFoundError("Hyprland socket2.sock not found")
+
+
+def handle_exit(signum, frame) -> None:
+    global running
+    running = False
+
+
+def main() -> int:
+    signal.signal(signal.SIGTERM, handle_exit)
+    signal.signal(signal.SIGINT, handle_exit)
+
+    # Wait briefly on startup for Hyprland socket
+    sock_path = None
+    for _ in range(15):
+        try:
+            sock_path = find_hypr_socket()
+            break
+        except FileNotFoundError:
+            time.sleep(1)
+
+    if sock_path is None:
+        log("Could not find Hyprland event socket, exiting.")
+        return 1
+
+    global last_mode
+    while running:
+        try:
+            last_mode = None
+            sock_path = find_hypr_socket()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(str(sock_path))
+                log("Connected to Hyprland")
+                apply_state(detect_desired_state())
+                buf = ""
+                while running:
+                    if not select.select([s], [], [], 1)[0]:
+                        update_refresh(current_state)
+                        continue
+                    data = s.recv(4096)
+                    if not data:
+                        break
+                    buf += data.decode("utf-8", "ignore")
+                    lines = buf.split("\n")
+                    buf = lines.pop()
+                    if any(line.startswith(RELEVANT_EVENTS) for line in lines):
+                        time.sleep(0.35)
+                        if any(
+                            line.startswith(
+                                (
+                                    "configreloaded>>",
+                                    "monitoradded>>",
+                                    "monitorremoved>>",
+                                )
+                            )
+                            for line in lines
+                        ):
+                            update_refresh(current_state, force=True)
+                        apply_state(detect_desired_state())
+        except OSError as exc:
+            log(f"Waiting for compositor: {exc}")
+        if running:
+            time.sleep(2)
+
+    # Clean exit: restore auto DPM so GPU isn't left capped
+    set_dpm("auto")
+    log("Stopped.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

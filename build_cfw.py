@@ -17,16 +17,15 @@ Features:
       0xE9 (RO): FreeSync / VRR requested state (CC79.0)
       0xEA (RO): HDR mode telemetry (CC7A)
       0xEF (RO): Capability Bitmap = 0x07FF
-  - Fast Boot / Wake: Boot splash timer cut 6x (3000ms -> 500ms at B01:BC6B)
+  - Fast Boot / Wake: Boot splash timer reduced (3000ms -> 1200ms at B01:BC6B)
   - All 4 EDIDs fixed (DP1/DP2 200Hz 16:9 + 597x335mm; HDMI1/HDMI2 597x335mm)
   - DisplayPort-OTA Unlock preserved (B00:E136 & B07:8B78 SETB P3.2)
 """
 
+import argparse
 import hashlib
-import subprocess
-import sys
+from pathlib import Path
 
-sys.path.insert(0, ".")
 from dis8051 import disasm_bank
 
 SRC = "./firmware_1mb_ORIGINAL_BACKUP.bin"
@@ -551,7 +550,16 @@ def patch_boot_logo(fw):
 
 
 def main():
-    fw = bytearray(open(SRC, "rb").read())
+    parser = argparse.ArgumentParser(description="Build a v2 image offline from a matching 1 MiB dump.")
+    parser.add_argument("source", type=Path, nargs="?", default=Path(SRC))
+    parser.add_argument("output", type=Path, nargs="?", default=Path(DST))
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Build checks require Python assertions. Remove -O or PYTHONOPTIMIZE.")
+    base = args.source.read_bytes()
+    if len(base) != 0x100000:
+        parser.error("Expected exactly 1 MiB. Keep your complete backup separate.")
+    fw = bytearray(base)
 
     # 1. Build Bank 11 extension @ B11:5600
     b11_code, b11_set, b11_get = build_bank11_extension()
@@ -574,11 +582,11 @@ def main():
     fw[b2_off + 0x6129 : b2_off + 0x612B] = bytes([(b2_get >> 8) & 0xFF, b2_get & 0xFF])
 
     # 3. Fast Boot / Wake: cut boot splash timer 3000ms (0x0BB8) -> 1200ms (0x04B0) at B01:BC6B
-    # (2.5x faster than stock, long enough to enjoy the custom ANTOMANC boot logo!)
+    # (2.5x faster than stock, long enough to enjoy the custom Omarchy boot logo!)
     assert fw[0x1BC6B:0x1BC6F] == bytes.fromhex("7F B8 7E 0B")
     fw[0x1BC6B:0x1BC6F] = bytes.fromhex("7F B0 7E 04")
 
-    # 3b. Custom ANTOMANC 69x16 Boot Logo at B00:4764..4BC3!
+    # 3b. Custom Omarchy 69x16 Boot Logo at B00:4764..4BC3!
     patch_boot_logo(fw)
 
     # 4. Patch all 4 EDIDs
@@ -589,8 +597,9 @@ def main():
         assert fw[off : off + 2] == b"\xc2\xb2"
         fw[off] = 0xD2
 
-    open(DST, "wb").write(fw)
-    print(f"Wrote {DST} (SHA256={hashlib.sha256(fw).hexdigest()})")
+    with args.output.open("xb") as out:
+        out.write(fw)
+    print(f"Wrote {args.output} (SHA256={hashlib.sha256(fw).hexdigest()})")
 
     # Verify disassembly of Bank 2 stub + Bank 11 extension!
     print("\n=== DISASM B02:FF00 (Bank 2 -> Bank 11 Stub) ===")
@@ -598,10 +607,8 @@ def main():
     print("\n=== DISASM B11:5600 (first 60 instructions) ===")
     print(disasm_bank(fw, 11, 0x5600, 60))
 
-    # Show sectors changed vs v1.0 (for ultra-fast DP-OTA diff!)
-    v1 = open("./firmware_cfw_v1.bin", "rb").read()
-    diff_secs = [s * 4096 for s in range(256) if fw[s * 4096 : (s + 1) * 4096] != v1[s * 4096 : (s + 1) * 4096]]
-    print(f"\nSectors to flash via DP-OTA (v1.0 -> v2.0): {[hex(s) for s in diff_secs]} ({len(diff_secs)} sectors!)")
+    changed = [hex(i) for i in range(0, len(base), 4096) if base[i:i+4096] != fw[i:i+4096]]
+    print(f"Changed sectors versus source ({len(changed)}): {changed}")
 
 
 if __name__ == "__main__":

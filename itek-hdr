@@ -1,0 +1,6 @@
+#!/bin/bash
+# Let mpv signal the source colorspace to Hyprland. SDR stays SDR.
+set -eu
+if (( $# == 0 )); then echo 'Usage: itek-hdr FILE ...' >&2; exit 2; fi
+exec mpv --vo=gpu-next --gpu-api=vulkan --gpu-context=waylandvk \
+    --target-colorspace-hint=yes --target-colorspace-hint-mode=source --fs -- "$@"

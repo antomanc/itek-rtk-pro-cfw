@@ -1,6 +1,5 @@
 [Unit]
-Description=iTek-RTK Pro CFW Adaptive Overdrive Daemon (Hyprland)
-After=graphical-session.target
+Description=iTek-RTK Pro CFW Adaptive Overdrive Daemon (DRM)
 
 [Service]
 Type=simple
