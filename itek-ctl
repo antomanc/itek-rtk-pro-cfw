@@ -185,6 +185,7 @@ def cmd_status(ddc, as_json=False):
     hdr, _ = ddc.get_vcp(0xEA)
     caps, _ = ddc.get_vcp(0xEF)
     bri, _ = ddc.get_vcp(0x10)
+    bl_r, _ = ddc.get_vcp(0x6C)
     panel_hz = ddc.read(0xAE) / 100
 
     hw_od_en = (od_st >> 8) & 1
@@ -228,6 +229,7 @@ def cmd_status(ddc, as_json=False):
                     "ultravivid": UVIVID_NAMES.get(uvivid, str(uvivid)),
                     "dcr": bool(dcr),
                     "freesync": bool(fsync),
+                    "shadow": "max" if bl_r >= 74 else "boost" if bl_r >= 60 else "normal",
                     "refresh_policy": ref_pol,
                     "lut_active": lut_on,
                 }
@@ -269,6 +271,13 @@ def main():
     )
     p_pwm.add_argument("duty", type=int, choices=range(121), metavar="0..120")
     p_pwm.add_argument("--fade", action="store_true", help="Smooth animated transition")
+
+    p_step = sub.add_parser("pwm-step", help="Relative zero-wear hardware PWM0 step (e.g. +10 or -10)")
+    p_step.add_argument("delta", type=int)
+
+    sub.add_parser("shadow", help="Hardware Black Equalizer / Shadow Boost").add_argument(
+        "level", choices=["normal", "boost", "max"]
+    )
 
     sub.add_parser("midnight", help="Fade hardware backlight to Midnight Ultra-Dim (PWM 4/120)")
     sub.add_parser("lut", help="Toggle or set SDR 2.21 DRM calibration LUT").add_argument(
@@ -370,13 +379,17 @@ def main():
     with DDC() as ddc:
         if args.cmd == "status":
             return cmd_status(ddc, as_json=args.json)
-        if args.cmd in ("pwm", "midnight"):
+        if args.cmd in ("pwm", "pwm-step", "midnight"):
             ver, _ = ddc.get_vcp(0xE0)
             if ver < 0x0300:
                 p.error("Direct hardware PWM0 requires CFW v3.0+")
-            target = 4 if args.cmd == "midnight" else args.duty
-            fade = True if args.cmd == "midnight" else args.fade
             cur, pmax = ddc.get_vcp(0xE3)
+            if args.cmd == "midnight":
+                target, fade = 4, True
+            elif args.cmd == "pwm-step":
+                target, fade = max(1, min(pmax, cur + args.delta)), False
+            else:
+                target, fade = args.duty, args.fade
             if fade and abs(target - cur) >= 6:
                 steps = 6
                 for i in range(1, steps + 1):
@@ -452,6 +465,9 @@ def main():
                 del values[0xE1], values[0xE2]
         elif args.cmd == "blacklevel":
             values = {0x6C: args.r, 0x6E: args.g, 0x70: args.b}
+        elif args.cmd == "shadow":
+            lv = {"normal": 50, "boost": 64, "max": 78}[args.level]
+            values = {0x6C: lv, 0x6E: lv, 0x70: lv}
         if any(not 0 <= v <= FIELDS[k] for k, v in values.items()):
             p.error("Out of range")
         before = {"values": snapshot(ddc), "config": settings()}
