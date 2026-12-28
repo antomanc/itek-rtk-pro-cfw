@@ -2,7 +2,7 @@
 
 Custom 8051 firmware patches and Linux controls for one **iTek GGF 27″ QHD 240 Hz** monitor. The Linux service reads the actual display cadence during FreeSync, adjusts the monitor's overdrive over DisplayPort and checks the hardware gain register.
 
-[Guida in italiano](docs/Guida.md) · [Hyprland example](examples/hyprland/README.md) · [Optical measurements and color calibration](optical_probe/README.md) · [MIT license](LICENSE)
+[Guida in italiano](docs/Guida.md) · [Hyprland example](examples/hyprland/README.md) · [Optical measurements and color calibration](optical_probe/README.md) · [TODO](TODO.md) · [MIT license](LICENSE)
 
 | Tested hardware | Identification |
 | --- | --- |
@@ -26,6 +26,25 @@ With the output mode held at 239.998 Hz, a fullscreen SDL test requested three f
 These are register readings. Measuring ghosting, overshoot and pixel settling requires an optical probe. Gain values are starting points for this panel.
 
 A separate fullscreen PQ clip switched DRM output signaling from SDR to PQ and back. This checks the signal path. Peak brightness, tone mapping and color accuracy remain unmeasured.
+
+## Android RAW and desktop SDR correction
+
+A Galaxy Z Fold8 running Android 17 measured 21 patches three times each, first at baseline and again with a half-strength 1D correction applied to the patches. The camera used manual exposure within each pass. The comparison below uses the panel's own white and 14 gray levels.
+
+| Relative SDR measurement | Baseline | Corrected patches |
+| --- | ---: | ---: |
+| Median fitted gamma across RGB | 2.12 | 2.16 |
+| Gamma by channel (R / G / B) | 2.120 / 2.073 / 2.166 | 2.156 / 2.139 / 2.184 |
+| Mean channel spread, percentage points of full scale | 2.73 | 1.63 |
+| Mean absolute channel deviation from a 2.2 curve, percentage points | 1.42 | 0.76 |
+
+The phone estimates relative tone response. Absolute white point, brightness, gamut and Delta E remain unknown. Results describe one panel. The separate desktop test verified the interpolated table against all 4096 DRM entries per channel, including restoration after HDR. The optical comparison above used 8-bit test patches.
+
+1. [Build the Android probe and measure your panel](optical_probe/android/README.md). No root, external light sensor or firmware flash required.
+2. Export a candidate curve and verify it on a second pass. Keep reports, signing keys and panel-specific corrections local.
+3. [Enable the optional per-output Wayland service](optical_probe/wayland/README.md) for all SDR applications. The standard Linux installer leaves it disabled.
+
+See the [experiment checklist](TODO.md) for motion trails, overdrive, flicker and uniformity.
 
 ## Run on Linux
 
@@ -103,5 +122,5 @@ The builder refuses an existing output path. The default splash is embedded in `
 ### Experimental and recovery tools
 
 - [native_od.py](native_od.py) generates a **separate, unflashed** 184-byte selector for one exact v2 image. It targets two inferred initialization paths, without continuous VRR tracking. The offline tests exercise all 65,536 input words in isolation. Boot behavior remains unverified.
-- [optical_probe](optical_probe/README.md) contains an independent ESP32 sketch and single-transition CSV analyzer. The sketch was compiled and the analyzer tested with synthetic data. Optical validation is pending.
+- [optical_probe](optical_probe/README.md) contains an independent ESP32 sketch and single-transition CSV analyzer. The sketch was compiled and the analyzer tested with synthetic data. Physical timing validation with the ESP32 is pending.
 - [Hardware notes](docs/hardware.md) describe the SPI programmer and DisplayPort updater. **Both can erase flash.** A failed boot may require opening the display and recovering it with an external programmer. There is no verified independent cable-only recovery path.

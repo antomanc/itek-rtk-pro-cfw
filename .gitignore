@@ -15,3 +15,11 @@ __pycache__/
 *.map
 /itek-pattern
 /build/
+
+# Panel-specific corrections, Android packages and local signing material
+*.cube
+*.apk
+*.idsig
+*.jks
+*.keystore
+/optical_probe/android/*.json

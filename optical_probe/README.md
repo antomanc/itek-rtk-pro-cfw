@@ -1,10 +1,11 @@
 # Measuring this display
 
-The [ESP32 sketch](optical_probe.ino) samples one analog light signal. The [Python analyzer](analyze.py) estimates the 10–90% transition time, peak overshoot and optional trigger-to-10% interval. Neither component measures color. The code has been compiled and tested with synthetic traces. No optical measurements have been taken on the reference display yet.
+The [ESP32 sketch](optical_probe.ino) samples one analog light signal. The [Python analyzer](analyze.py) estimates the 10–90% transition time, peak overshoot and optional trigger-to-10% interval. Neither component measures color. The code has been compiled and tested with synthetic traces. The ESP32 timing path still needs physical validation. The separate [Android RAW probe](android/README.md) has measured relative SDR response on the reference display. The optional [Wayland service](wayland/README.md) loads the verified correction for one output.
 
 | Goal | Equipment | What the repository currently provides |
 | --- | --- | --- |
 | Check variable refresh and scanout pacing | Linux DRM, compatible display | `itek-ctl watch`, `itek-scan`, `itek-pattern vrr` |
+| Estimate relative SDR gray tracking | Android camera with manual RAW, PC and ADB | [Measure, export and verify](android/README.md) a 1D LUT |
 | Compare gray-to-gray transitions and overshoot | ESP32, fast linear photodiode with amplifier, opaque mount | Single-transition recorder and CSV analyzer |
 | Measure trigger-to-light time | Same probe plus a synchronized, isolated electrical reference | Optional trigger channel. The result includes every stage after the chosen trigger |
 | Characterize strobing | Fast optical probe, repeated pulse capture and suitable timing reference | Raw samples only. Pulse width, phase and motion-picture response need separate analysis |
