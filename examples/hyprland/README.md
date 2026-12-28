@@ -20,10 +20,16 @@ Power management is optional. The example leaves system power settings alone by 
 
 ## Fullscreen HDR
 
-On the tested Hyprland Lua setup, the following user configuration requests automatic HDR output for fullscreen HDR surfaces.
+On the tested Hyprland Lua setup, enable **HDR Auto** in the monitor OSD and add the following user configuration to request automatic HDR10 PQ output for fullscreen HDR surfaces and compress highlights above the panel's native range (`limited` avoids the hard 600–1000 nit clipping of `off` while keeping ~59% more peak brightness than `on`):
 
 ```lua
 hl.config({ render = { cm_auto_hdr = 1 } })
+
+hl.window_rule({
+  name = "itek-hdr-highlights",
+  match = { fullscreen = true, workspace = "m[DP-2]" },
+  tonemap = "limited",
+})
 ```
 
-Check `hyprctl getoption render:cm_auto_hdr` after reloading. Use `itek-hdr FILE` to play a known HDR sample and compare `itek-ctl status` during and after playback. To revert, restore your previous option. Output mode and HDR transitions may interrupt video briefly.
+Check `hyprctl getoption render:cm_auto_hdr` and `hyprctl configerrors` after reloading. Use `itek-hdr FILE` to play a known HDR sample and compare `itek-ctl status` during and after playback. To revert, restore your previous option. Output mode and HDR transitions may interrupt video briefly.

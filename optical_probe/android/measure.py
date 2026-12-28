@@ -107,12 +107,12 @@ def ready():
     return shell("if test -f files/ready; then echo ready; fi") == "ready"
 
 
-def shot(exposure):
+def shot(exposure, scan=False):
     token = secrets.token_hex(8)
     result = shell(f"""
         cd files || exit 1
         test -f ready || exit 2
-        echo '{token} {exposure}' > incoming && mv incoming request || exit 3
+        echo '{token} {exposure}{" scan" if scan else ""}'  > incoming && mv incoming request || exit 3
         i=0
         while [ "$i" -lt 140 ] && [ -f ready ]; do
             if [ -f reply ] && grep -q '^{token} ' reply; then cat reply; exit 0; fi
@@ -121,8 +121,10 @@ def shot(exposure):
         done
         exit 4
     """).split()
-    if len(result) != 8 or result[0] != token:
+    if len(result) != (1034 if scan else 8) or result[0] != token:
         raise ValueError("Risposta sonda non valida")
+    if scan:
+        return np.array(result[1:4],dtype=np.int64), np.array(result[7:10],dtype=np.int64), np.array(result[10:], dtype=float).reshape(2,512)/128
     _, stamp, iso, actual, r, g, b, clip = result
     return int(stamp), int(iso), int(actual), [float(r), float(g), float(b)], int(clip)
 

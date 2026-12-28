@@ -27,24 +27,56 @@ These are register readings. Measuring ghosting, overshoot and pixel settling re
 
 A separate fullscreen PQ clip switched DRM output signaling from SDR to PQ and back. This checks the signal path. Peak brightness, tone mapping and color accuracy remain unmeasured.
 
-## Android RAW and desktop SDR correction
+## Android RAW, SDR/HDR calibration, flicker and overdrive
 
-A Galaxy Z Fold8 running Android 17 measured 21 patches three times each, first at baseline and again with a half-strength 1D correction applied to the patches. The camera used manual exposure within each pass. The comparison below uses the panel's own white and 14 gray levels.
+A Galaxy Z Fold8 running Android 17 measured 21 patches three times each at baseline, on a first half-strength pass, and after a second measured refinement applied globally through the 4096-entry DRM gamma LUT. The camera used manual exposure within each pass.
 
-| Relative SDR measurement | Baseline | Corrected patches |
-| --- | ---: | ---: |
-| Median fitted gamma across RGB | 2.12 | 2.16 |
-| Gamma by channel (R / G / B) | 2.120 / 2.073 / 2.166 | 2.156 / 2.139 / 2.184 |
-| Mean channel spread, percentage points of full scale | 2.73 | 1.63 |
-| Mean absolute channel deviation from a 2.2 curve, percentage points | 1.42 | 0.76 |
+| Relative SDR measurement | Baseline | First pass | Refined global LUT |
+| --- | ---: | ---: | ---: |
+| Median fitted gamma across RGB | 2.12 | 2.16 | 2.21 |
+| Gamma by channel (R / G / B) | 2.120 / 2.073 / 2.166 | 2.156 / 2.139 / 2.184 | 2.208 / 2.208 / 2.231 |
+| Mean channel spread, % of full scale | 2.73 | 1.63 | 0.89 |
+| Mean absolute deviation from 2.2, % | 1.42 | 0.76 | 0.58 |
 
-The phone estimates relative tone response. Absolute white point, brightness, gamut and Delta E remain unknown. Results describe one panel. The separate desktop test verified the interpolated table against all 4096 DRM entries per channel, including restoration after HDR. The optical comparison above used 8-bit test patches.
+The phone estimates relative tone response; absolute white point, brightness, gamut and Delta E remain unknown.
+
+### HDR10 PQ tone mapping (`hdr_probe.py`)
+
+With the monitor set to **HDR Auto** and fullscreen HDR10 PQ / BT.2020 signaling active, three Hyprland tone-mapping modes were measured at matched 16.67 ms manual exposure:
+
+| Hyprland `tonemap` | Normalized peak white (G) | 203 nit (% of peak) | 600 / 800 / 1000 nit (% of peak) | Max gray RGB spread |
+| --- | ---: | ---: | --- | ---: |
+| `on` (default) | 0.0113 | 57.5% | 87.7% / 95.2% / 100.1% | 0.0032 |
+| `limited` (selected) | 0.0180 (+59%) | 66.7% | 95.5% / 98.2% / 99.8% | 0.0020 |
+| `off` (monitor only) | 0.0227 | 52.8% | 99.9% / 99.9% / 99.9% (clipped) | 0.0263 |
+
+`limited` preserves highlight separation through 1000 nit without the hard clipping of `off`, while delivering ~59% higher peak brightness and tighter RGB neutrality than `on`. See [examples/hyprland/README.md](examples/hyprland/README.md).
+
+### Backlight flicker and 240 Hz overdrive scan
+
+Using the camera's rolling-shutter 1D line-profile mode (`scan` in `Probe.java`):
+
+- **Backlight flicker / PWM (20%, 50%, 100% OSD brightness at 200–1000 µs shutter):** detrended row RMS stayed at 0.38–0.52% (matching the orthogonal column noise floor of 0.34–0.49%), with max FFT periodic amplitude ≤ 0.13%. No low- or mid-frequency PWM flicker was detected.
+- **Overdrive sweep at 240 Hz (moving 64↔192 stripes, 0.4 ms shutter, static reference overshoot 3.6% / transition 9.0%):**
+
+| OD gain | Overshoot (`over_hi`) | Transition fraction | Edge steepness |
+| --- | ---: | ---: | ---: |
+| 50 | 1.95% | 13.48% | 0.047 |
+| 70 | 2.98% | 12.50% | 0.046 |
+| 82 (`-16`) | 4.88% | 10.94% | 0.052 |
+| 90 (`-8`) | 6.82% | 10.16% | 0.057 |
+| 98 (`auto`) | 8.59% | 9.57% | 0.055 |
+| 106 (`+8`) | 14.17% | 8.98% | 0.057 |
+| 114 (`+16`) | 20.93% | 8.79% | 0.062 |
+| 127 (`max`) | 46.25% | 8.20% | 0.072 |
+
+The automatic 240 Hz gain (`98`, `trim 0`) sits right at the physical overshoot knee; `itek-ctl trim -4` to `-8` can trim the remaining ~5% excess overshoot if preferred.
 
 1. [Build the Android probe and measure your panel](optical_probe/android/README.md). No root, external light sensor or firmware flash required.
 2. Export a candidate curve and verify it on a second pass. Keep reports, signing keys and panel-specific corrections local.
 3. [Enable the optional per-output Wayland service](optical_probe/wayland/README.md) for all SDR applications. The standard Linux installer leaves it disabled.
 
-See the [experiment checklist](TODO.md) for motion trails, overdrive, flicker and uniformity.
+See the [experiment checklist](TODO.md) for remaining tests.
 
 ## Run on Linux
 

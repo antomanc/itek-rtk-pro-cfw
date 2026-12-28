@@ -94,6 +94,8 @@ public final class Probe extends Activity {
         ImageReader reader;
         String token;
         double[] avg;
+        boolean scan;
+        int[] rows, columns;
         TotalCaptureResult meta;
         long timestamp, deadline;
         int clipped, white, iso, count;
@@ -169,6 +171,7 @@ public final class Probe extends Activity {
                 request.delete();
                 if (args[0].equals("stop")) { fail("Misura conclusa"); return; }
                 token = args[0];
+                scan = args.length == 3 && args[2].equals("scan");
                 long exposure = Long.parseLong(args[1]);
                 if (exposure < 200000 || exposure > 100000000) throw new IOException("Esposizione fuori gamma");
                 CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_MANUAL);
@@ -177,7 +180,7 @@ public final class Probe extends Activity {
                 b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
                 b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
                 b.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0f);
-                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, scan ? 400 : iso);
                 b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(100000000L, exposure + 20000000L));
                 String pending = token;
@@ -211,6 +214,22 @@ public final class Probe extends Activity {
                     avg[(y%2)*2 + x%2] += value / 16384.0;
                 }
             }
+            // Reduce the central sensor area to two one-dimensional green profiles.
+            // No frame data or pixel coordinates leave the phone.
+            if (scan) {
+                rows = new int[512];
+                columns = new int[512];
+                for (int y=0; y<1024; y++) {
+                    int base = (y+y0-384)*plane.getRowStride() + (x0-384)*plane.getPixelStride();
+                    int start = pattern.charAt((y%2)*2)=='G' ? 0 : 1;
+                    for (int x=start; x<1024; x+=2) {
+                        if (Math.abs(x-512)>=64 && Math.abs(y-512)>=64) continue;
+                        int value = data.getShort(base + x*plane.getPixelStride()) & 65535;
+                        if (Math.abs(x-512)<64) rows[y/2] += value;
+                        if (Math.abs(y-512)<64) columns[x/2] += value;
+                    }
+                }
+            }
             finishSample();
         }
         void finishSample() {
@@ -228,6 +247,15 @@ public final class Probe extends Activity {
                 String line = String.format(Locale.ROOT, "%s %d %d %d %.8f %.8f %.8f %d\n",
                     token, timestamp, meta.get(CaptureResult.SENSOR_SENSITIVITY),
                     meta.get(CaptureResult.SENSOR_EXPOSURE_TIME), rgb[0], rgb[1], rgb[2], clipped);
+                if (scan) {
+                    Long skew = meta.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+                    StringBuilder extra = new StringBuilder(line.trim());
+                    extra.append(' ').append(skew == null ? 0L : skew);
+                    extra.append(' ').append(reader.getHeight());
+                    for (int v : rows) extra.append(' ').append(v);
+                    for (int v : columns) extra.append(' ').append(v);
+                    line = extra.append('\n').toString();
+                }
                 File tmp = new File(getFilesDir(), "sample");
                 try (FileWriter out = new FileWriter(tmp)) { out.write(line); }
                 if (!tmp.renameTo(reply)) throw new IOException("Scrittura campione fallita");

@@ -35,3 +35,8 @@ The measured black-subtracted red, green and blue vectors form a basis in camera
 For a new physical pass use `python3 measure.py --verify REPORT.cube --wait 120` and start the phone again. This applies the table only to the temporary test patches at 8-bit precision. Compare the new JSON with the original, in particular the channel spread on neutral grays. Do not stack corrections or extrapolate to HDR.
 
 Stop any global correction before baseline capture or patch-only verification. With the Wayland service already active, use `python3 measure.py --global-test --wait 120` to measure the current desktop path. This mode requires an active DRM gamma table and prevents exporting a second correction from that report.
+
+## HDR PQ and line-profile scan mode
+
+- `python3 hdr_probe.py` generates a lossless 10-bit PQ / BT.2020 HEVC patch sequence (0 to 1000 nit plus BT.709 primaries in BT.2020), plays it fullscreen in `mpv`, verifies DRM HDR10 metadata and inactive SDR `GAMMA_LUT`, and records relative PQ levels.
+- `Probe.java` also supports a `scan` request (`measure.shot(exposure_ns, scan=True)`), which collapses the central 1024×1024 Bayer green channel into two 512-point 1D profiles (rows and columns) plus `SENSOR_ROLLING_SHUTTER_SKEW`, allowing flicker/PWM checks and moving-edge overdrive overshoot scans without transferring image frames.
