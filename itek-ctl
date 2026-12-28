@@ -187,6 +187,8 @@ def cmd_status(ddc, as_json=False):
     bri, _ = ddc.get_vcp(0x10)
     bl_r, _ = ddc.get_vcp(0x6C)
     panel_hz = ddc.read(0xAE) / 100
+    ulmb_active = bool((ddc.get_vcp(0xEB)[0] >> 8) & 1) if ver >= 0x0400 else False
+    dither_on = bool(ddc.get_vcp(0xED)[0] & 1) if ver >= 0x0400 else True
 
     hw_od_en = (od_st >> 8) & 1
     usr_od_en = od_st & 1
@@ -229,6 +231,8 @@ def cmd_status(ddc, as_json=False):
                     "ultravivid": UVIVID_NAMES.get(uvivid, str(uvivid)),
                     "dcr": bool(dcr),
                     "freesync": bool(fsync),
+                    "ulmb_active": ulmb_active,
+                    "dither": dither_on,
                     "shadow": "max" if bl_r >= 74 else "boost" if bl_r >= 60 else "normal",
                     "refresh_policy": ref_pol,
                     "lut_active": lut_on,
@@ -255,6 +259,10 @@ def cmd_status(ddc, as_json=False):
     print(
         f"  Engines     : DCR={'ON' if dcr else 'OFF'} | FreeSync flag={'ON' if fsync else 'OFF'} | HDR_raw=0x{hdr:02X}"
     )
+    if ver >= 0x0400:
+        print(
+            f"  Apex v4.0   : ULMB Strobe={'ON (DVS-LOCK)' if ulmb_active else 'OFF (40 kHz)'} | FRC Dither={'ON (10-bit)' if dither_on else 'OFF (Pure 8-bit)'}"
+        )
 
 
 def main():
@@ -267,13 +275,20 @@ def main():
     p_st.add_argument("--json", action="store_true", help="Output JSON telemetry")
 
     p_pwm = sub.add_parser(
-        "pwm", help="Direct zero-wear hardware PWM0 backlight (0..120, CFW v3.0)"
+        "pwm", help="Direct zero-wear hardware PWM0 backlight (0..159, CFW v3/v4)"
     )
-    p_pwm.add_argument("duty", type=int, choices=range(121), metavar="0..120")
+    p_pwm.add_argument("duty", type=int, choices=range(160), metavar="0..159")
     p_pwm.add_argument("--fade", action="store_true", help="Smooth animated transition")
 
     p_step = sub.add_parser("pwm-step", help="Relative zero-wear hardware PWM0 step (e.g. +10 or -10)")
     p_step.add_argument("delta", type=int)
+
+    sub.add_parser("boost", help="Peak Brightness Boost (PWM 155/159, +29%% over stock 100%%)")
+    p_ulmb = sub.add_parser("ulmb", help="Hardware VSync-locked ULMB/DyAc backlight strobing (off/auto/60..280)")
+    p_ulmb.add_argument("mode", help="off, auto, toggle, or exact Hz (60..280)")
+    sub.add_parser("dither", help="Hardware Display FRC Dither (on/off/toggle)").add_argument(
+        "action", choices=["on", "off", "toggle"]
+    )
 
     sub.add_parser("shadow", help="Hardware Black Equalizer / Shadow Boost").add_argument(
         "level", choices=["normal", "boost", "max"]
@@ -379,17 +394,19 @@ def main():
     with DDC() as ddc:
         if args.cmd == "status":
             return cmd_status(ddc, as_json=args.json)
-        if args.cmd in ("pwm", "pwm-step", "midnight"):
+        if args.cmd in ("pwm", "pwm-step", "midnight", "boost"):
             ver, _ = ddc.get_vcp(0xE0)
             if ver < 0x0300:
                 p.error("Direct hardware PWM0 requires CFW v3.0+")
             cur, pmax = ddc.get_vcp(0xE3)
             if args.cmd == "midnight":
                 target, fade = 4, True
+            elif args.cmd == "boost":
+                target, fade = min(pmax, 155), True
             elif args.cmd == "pwm-step":
                 target, fade = max(1, min(pmax, cur + args.delta)), False
             else:
-                target, fade = args.duty, args.fade
+                target, fade = min(pmax, args.duty), args.fade
             if fade and abs(target - cur) >= 6:
                 steps = 6
                 for i in range(1, steps + 1):
@@ -399,6 +416,35 @@ def main():
                 ddc.set_vcp(0xE3, target)
             rb, _ = ddc.get_vcp(0xE3)
             print(f"Hardware PWM0: {rb}/{pmax} (zero NVRAM wear)")
+            return
+        if args.cmd == "ulmb":
+            ver, _ = ddc.get_vcp(0xE0)
+            if ver < 0x0400:
+                p.error("Hardware ULMB strobing requires CFW v4.0+")
+            m = args.mode.lower()
+            cur_on = bool((ddc.get_vcp(0xEB)[0] >> 8) & 1)
+            if m == "toggle":
+                m = "off" if cur_on else "auto"
+            if m == "off":
+                ddc.set_vcp(0xEB, 0)
+                print("ULMB Strobe: OFF (40 kHz flicker-free)")
+            else:
+                hz_val = round(ddc.read(0xAE) / 100) if m == "auto" else int(m)
+                hz_val = max(60, min(280, hz_val))
+                ddc.set_vcp(0xEB, hz_val)
+                st = ddc.get_vcp(0xEB)[0]
+                print(f"ULMB Strobe: ON at {hz_val} Hz (DVS-lock={(st >> 8) & 1}, PWM={st & 0xFF}/159)")
+            return
+        if args.cmd == "dither":
+            ver, _ = ddc.get_vcp(0xE0)
+            if ver < 0x0400:
+                p.error("Hardware FRC dither toggle requires CFW v4.0+")
+            act = args.action
+            if act == "toggle":
+                act = "off" if (ddc.get_vcp(0xED)[0] & 1) else "on"
+            ddc.set_vcp(0xED, 1 if act == "on" else 0)
+            rb = ddc.get_vcp(0xED)[0] & 1
+            print(f"Hardware FRC Dither: {'ON (10-bit)' if rb else 'OFF (Pure 8-bit)'}")
             return
         s = signal()
         if s.hdr:

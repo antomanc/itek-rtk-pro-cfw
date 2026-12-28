@@ -213,7 +213,7 @@ class DDC:
             self.fd = os.open(self.bus, os.O_RDWR)
             fcntl.ioctl(self.fd, 0x0703, 0x37)
             if (
-                self.get_vcp(0xE0)[0] not in (0x0200, 0x0201, 0x0300)
+                self.get_vcp(0xE0)[0] not in (0x0200, 0x0201, 0x0300, 0x0400)
                 or self.get_vcp(0xEF)[0] & 0x7FF != 0x7FF
             ):
                 raise RuntimeError("Unrecognized CFW signature")
