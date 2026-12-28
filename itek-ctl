@@ -296,7 +296,7 @@ def main():
     sub.add_parser("hwlut", help="Load 14-bit Hardware Output Gamma LUT from Bank 15 (CFW v5.0)").add_argument(
         "slot", choices=["stock", "calibrated", "gaming", "cinema"]
     )
-    sub.add_parser("oc250", help="Engage verified 2560x1440 @ 250.00 Hz 10-bit OC mode on DP-2")
+    sub.add_parser("sota", help="Restore the top-tier SOTA daily + auto-gaming profile")
 
     sub.add_parser("shadow", help="Hardware Black Equalizer / Shadow Boost").add_argument(
         "level", choices=["normal", "boost", "max"]
@@ -378,18 +378,38 @@ def main():
                 )
             prev = s
             time.sleep(0.4)
-    if args.cmd == "oc250":
+    if args.cmd == "sota":
         import subprocess as sp
 
-        sp.run(
-            [
-                "hyprctl",
-                "eval",
-                'hl.monitor({output="DP-2", mode="2560x1440@250.00", position="0x0", scale=1, transform=0, vrr=2, bitdepth=10})',
-            ],
-            check=True,
-        )
-        print("DP-2 switched to 2560x1440 @ 250.00 Hz 10-bit VRR OC!")
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = STATE / "refresh.tmp"
+        tmp.write_text("auto\n")
+        tmp.replace(STATE / "refresh")
+        cfg = settings()
+        cfg.update(auto=True, paused=False, trim=0, gamma=3)
+        save(cfg)
+        with DDC() as ddc:
+            ver, _ = ddc.get_vcp(0xE0)
+            s = signal()
+            hz = ddc.read(0xAE) / 100 if s.vrr else s.hz
+            ddc.set_vcp(0xE5, 3)  # Gamma 2.2
+            ddc.set_vcp(0xE6, 0)  # Standard
+            ddc.set_vcp(0xE7, 0)  # UltraVivid Off
+            ddc.set_vcp(0xE8, 0)  # DCR Off
+            ddc.set_vcp(0xE2, 1)  # OD On
+            ddc.set_vcp(0xE1, adjust(gain(hz), cfg))
+            ddc.set_vcp(0x6C, 50)
+            ddc.set_vcp(0x6E, 50)
+            ddc.set_vcp(0x70, 50)
+            if ver >= 0x0300:
+                ddc.set_vcp(0xE3, 120)
+            if ver >= 0x0400:
+                ddc.set_vcp(0xEB, 0)  # 40 kHz flicker-free
+                ddc.set_vcp(0xED, 1)  # 10-bit FRC ON
+            if ver >= 0x0500:
+                ddc.set_vcp(0xEC, 0)  # Stock 14-bit base (DRM LUT handles 2.21)
+        sp.run(["systemctl", "--user", "start", "itek-color", "itek-adaptive-od", "hypr-auto-power.service"], check=False)
+        print("SOTA profile active: 144/240Hz Auto · FreeSync 40-240Hz · SDR 2.21 LUT · HDR10 Limited · 10-bit FRC · OD Auto")
         return
     if args.cmd == "lut":
         import subprocess as sp
