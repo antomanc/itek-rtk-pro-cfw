@@ -198,6 +198,8 @@ def cmd_status(ddc, as_json=False):
     if as_json:
         ref_file = STATE / "refresh"
         ref_pol = ref_file.read_text().strip() if ref_file.exists() else "auto"
+        af_file = STATE / "auto_fps"
+        auto_fps = af_file.read_text().strip() == "1" if af_file.exists() else False
         lut_on = (
             sp.run(
                 ["systemctl", "--user", "is-active", "--quiet", "itek-color"],
@@ -235,6 +237,7 @@ def cmd_status(ddc, as_json=False):
                     "dither": dither_on,
                     "shadow": "max" if bl_r >= 74 else "boost" if bl_r >= 60 else "normal",
                     "refresh_policy": ref_pol,
+                    "auto_fps": auto_fps,
                     "lut_active": lut_on,
                 }
             )
@@ -297,6 +300,10 @@ def main():
         "slot", choices=["stock", "calibrated", "gaming", "cinema"]
     )
     sub.add_parser("sota", help="Restore the top-tier SOTA daily + auto-gaming profile")
+    sub.add_parser("fps", help="Engage competitive FPS profile (240Hz + ULMB VSync + Peak Boost 155)")
+    sub.add_parser("auto-fps", help="Auto-engage ULMB + Peak Boost in fullscreen games").add_argument(
+        "action", choices=["on", "off", "toggle"]
+    )
 
     sub.add_parser("shadow", help="Hardware Black Equalizer / Shadow Boost").add_argument(
         "level", choices=["normal", "boost", "max"]
@@ -378,6 +385,33 @@ def main():
                 )
             prev = s
             time.sleep(0.4)
+    if args.cmd == "auto-fps":
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        af = STATE / "auto_fps"
+        cur = af.read_text().strip() == "1" if af.exists() else False
+        nxt = (not cur) if args.action == "toggle" else (args.action == "on")
+        af.write_text("1\n" if nxt else "0\n")
+        print(f"Auto FPS (ULMB + Boost in games): {'ON' if nxt else 'OFF'}")
+        return
+    if args.cmd == "fps":
+        import subprocess as sp
+
+        sp.run(
+            [
+                "hyprctl",
+                "eval",
+                'hl.monitor({output="DP-2", mode="2560x1440@240", position="0x0", scale=1, transform=0, vrr=2, bitdepth=10})',
+            ],
+            check=False,
+        )
+        time.sleep(0.8)
+        with DDC() as ddc:
+            ver, _ = ddc.get_vcp(0xE0)
+            if ver >= 0x0400:
+                ddc.set_vcp(0xEB, 240)  # ULMB VSync 240 Hz
+                ddc.set_vcp(0xE3, 155)  # Peak Brightness Boost 155/159
+        print("FPS profile active: 240 Hz · ULMB VSync · Peak Boost 155/159")
+        return
     if args.cmd == "sota":
         import subprocess as sp
 
