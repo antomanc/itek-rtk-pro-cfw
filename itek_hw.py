@@ -39,23 +39,26 @@ def save(data, path=CONFIG):
 
 
 def find_panel():
-    matches = []
-    for path in Path("/sys/class/drm").glob("card*-DP-*"):
-        if (path / "status").read_text().strip() != "connected":
-            continue
-        edid = (path / "edid").read_bytes()
-        if (
-            len(edid) >= 128
-            and edid[8:12] == bytes.fromhex("5c2d0027")
-            and b"ITMF27T241QHD" in edid[:128]
-            and sum(edid[:128]) % 256 == 0
-        ):
-            matches.append(path)
-    if len(matches) != 1:
-        raise RuntimeError(
-            f"Expected one connected ITMF27T241QHD on DP, found {len(matches)}"
-        )
-    return matches[0]
+    for pattern in ("card*-DP-*", "card*-HDMI-A-*"):
+        matches = []
+        for path in Path("/sys/class/drm").glob(pattern):
+            if (path / "status").read_text().strip() != "connected":
+                continue
+            edid = (path / "edid").read_bytes()
+            if (
+                len(edid) >= 128
+                and edid[8:12] == bytes.fromhex("5c2d0027")
+                and b"ITMF27T241QHD" in edid[:128]
+                and sum(edid[:128]) % 256 == 0
+            ):
+                matches.append(path)
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise RuntimeError(
+                f"Expected one connected ITMF27T241QHD on {pattern}, found {len(matches)}"
+            )
+    raise RuntimeError("Expected one connected ITMF27T241QHD on DP or HDMI, found 0")
 
 
 class Props(c.Structure):
@@ -201,13 +204,16 @@ class DDC:
             if path and self.path != path:
                 raise RuntimeError("DP connector changed")
             buses = list(self.path.glob("i2c-*"))
-            if len(buses) != 1:
-                raise RuntimeError("Ambiguous DP AUX adapter")
-            self.bus = "/dev/" + buses[0].name
+            if len(buses) == 1:
+                self.bus = "/dev/" + buses[0].name
+            elif (self.path / "ddc").exists():
+                self.bus = "/dev/" + (self.path / "ddc").resolve().name
+            else:
+                raise RuntimeError("Ambiguous or missing DDC adapter")
             self.fd = os.open(self.bus, os.O_RDWR)
             fcntl.ioctl(self.fd, 0x0703, 0x37)
             if (
-                self.get_vcp(0xE0)[0] not in (0x0200, 0x0201)
+                self.get_vcp(0xE0)[0] not in (0x0200, 0x0201, 0x0300)
                 or self.get_vcp(0xEF)[0] & 0x7FF != 0x7FF
             ):
                 raise RuntimeError("Unrecognized CFW signature")

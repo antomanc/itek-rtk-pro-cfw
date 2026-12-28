@@ -163,19 +163,15 @@ def profile(name, hz, auto):
     return values
 
 
-def cmd_status(ddc):
+def cmd_status(ddc, as_json=False):
+    import json
+    import subprocess as sp
+
     s = signal()
-    print(
-        f"  Signal      : {s.path.name} {s.hz:g} Hz | monitor {ddc.read(0xAE) / 100:g} Hz | {ddc.bus}"
-    )
-    print(
-        f"  DRM         : VRR capable={s.capable} active={s.vrr} | HDR metadata={s.hdr} | max bpc={s.max_bpc}"
-    )
     cfg = settings()
     policy = (
         "paused" if cfg.get("paused") else "auto" if cfg.get("auto", True) else "manual"
     )
-    print(f"  Policy      : OD={policy} | trim={cfg.get('trim', 0):+d}")
     ver, _ = ddc.get_vcp(0xE0)
     od_gain, od_max = ddc.get_vcp(0xE1)
     od_st, _ = ddc.get_vcp(0xE2)
@@ -189,12 +185,63 @@ def cmd_status(ddc):
     hdr, _ = ddc.get_vcp(0xEA)
     caps, _ = ddc.get_vcp(0xEF)
     bri, _ = ddc.get_vcp(0x10)
+    panel_hz = ddc.read(0xAE) / 100
 
     hw_od_en = (od_st >> 8) & 1
     usr_od_en = od_st & 1
     hw_od_gain = (diag >> 8) & 0xFF
     req_bri = diag & 0xFF
 
+    if as_json:
+        ref_file = STATE / "refresh"
+        ref_pol = ref_file.read_text().strip() if ref_file.exists() else "auto"
+        lut_on = (
+            sp.run(
+                ["systemctl", "--user", "is-active", "--quiet", "itek-color"],
+                check=False,
+            ).returncode
+            == 0
+        )
+        print(
+            json.dumps(
+                {
+                    "connector": s.path.name,
+                    "hz": round(s.hz, 2),
+                    "panel_hz": round(panel_hz, 1),
+                    "vrr_capable": s.capable,
+                    "vrr_active": s.vrr,
+                    "hdr": s.hdr,
+                    "max_bpc": s.max_bpc,
+                    "cfw": f"{ver >> 8}.{ver & 0xFF}",
+                    "caps": caps,
+                    "od_policy": policy,
+                    "trim": cfg.get("trim", 0),
+                    "od_on": bool(usr_od_en),
+                    "od_hw_active": bool(hw_od_en),
+                    "od_gain": od_gain,
+                    "od_hw_gain": hw_od_gain,
+                    "pwm": pwm,
+                    "pwm_max": pwm_max,
+                    "osd_bri": bri,
+                    "gamma": GAMMA_NAMES.get(gamma, str(gamma)),
+                    "mode": EFFECT_NAMES.get(effect, str(effect)),
+                    "ultravivid": UVIVID_NAMES.get(uvivid, str(uvivid)),
+                    "dcr": bool(dcr),
+                    "freesync": bool(fsync),
+                    "refresh_policy": ref_pol,
+                    "lut_active": lut_on,
+                }
+            )
+        )
+        return
+
+    print(
+        f"  Signal      : {s.path.name} {s.hz:g} Hz | monitor {panel_hz:g} Hz | {ddc.bus}"
+    )
+    print(
+        f"  DRM         : VRR capable={s.capable} active={s.vrr} | HDR metadata={s.hdr} | max bpc={s.max_bpc}"
+    )
+    print(f"  Policy      : OD={policy} | trim={cfg.get('trim', 0):+d}")
     print(f"iTek-RTK Pro CFW v{ver >> 8}.{ver & 0xFF}  (caps=0x{caps:04X})")
     print(
         f"  Overdrive   : {'ON' if usr_od_en else 'OFF'} (HW={'ACTIVE' if hw_od_en else 'OFF'}) | Gain={od_gain}/{od_max} (HW 0x03A3={hw_od_gain})"
@@ -214,7 +261,19 @@ def main():
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("status", help="Show full live CFW v2.0 status")
+    p_st = sub.add_parser("status", help="Show full live CFW status")
+    p_st.add_argument("--json", action="store_true", help="Output JSON telemetry")
+
+    p_pwm = sub.add_parser(
+        "pwm", help="Direct zero-wear hardware PWM0 backlight (0..120, CFW v3.0)"
+    )
+    p_pwm.add_argument("duty", type=int, choices=range(121), metavar="0..120")
+    p_pwm.add_argument("--fade", action="store_true", help="Smooth animated transition")
+
+    sub.add_parser("midnight", help="Fade hardware backlight to Midnight Ultra-Dim (PWM 4/120)")
+    sub.add_parser("lut", help="Toggle or set SDR 2.21 DRM calibration LUT").add_argument(
+        "action", choices=["on", "off", "toggle"]
+    )
 
     p_od = sub.add_parser(
         "od", help="Set native Overdrive (0..127 or auto/off/low/med/high/fast/max)"
@@ -287,11 +346,47 @@ def main():
                 )
             prev = s
             time.sleep(0.4)
+    if args.cmd == "lut":
+        import subprocess as sp
+
+        act = args.action
+        if act == "toggle":
+            active = (
+                sp.run(
+                    ["systemctl", "--user", "is-active", "--quiet", "itek-color"],
+                    check=False,
+                ).returncode
+                == 0
+            )
+            act = "off" if active else "on"
+        sp.run(
+            ["systemctl", "--user", "start" if act == "on" else "stop", "itek-color"],
+            check=True,
+        )
+        print(f"SDR 2.21 calibration LUT: {act.upper()}")
+        return
     import json
 
     with DDC() as ddc:
         if args.cmd == "status":
-            return cmd_status(ddc)
+            return cmd_status(ddc, as_json=args.json)
+        if args.cmd in ("pwm", "midnight"):
+            ver, _ = ddc.get_vcp(0xE0)
+            if ver < 0x0300:
+                p.error("Direct hardware PWM0 requires CFW v3.0+")
+            target = 4 if args.cmd == "midnight" else args.duty
+            fade = True if args.cmd == "midnight" else args.fade
+            cur, pmax = ddc.get_vcp(0xE3)
+            if fade and abs(target - cur) >= 6:
+                steps = 6
+                for i in range(1, steps + 1):
+                    v = round(cur + (target - cur) * i / steps)
+                    ddc.set_vcp(0xE3, v)
+            else:
+                ddc.set_vcp(0xE3, target)
+            rb, _ = ddc.get_vcp(0xE3)
+            print(f"Hardware PWM0: {rb}/{pmax} (zero NVRAM wear)")
+            return
         s = signal()
         if s.hdr:
             p.error("HDR metadata active. Switch to SDR before changing SDR settings.")
