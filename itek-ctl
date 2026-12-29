@@ -400,20 +400,29 @@ def main():
             [
                 "hyprctl",
                 "eval",
-                'hl.monitor({output="DP-2", mode="2560x1440@240", position="0x0", scale=1, transform=0, vrr=2, bitdepth=10})',
+                'hl.monitor({output="DP-2", mode="2560x1440@240", position="0x0", scale=1, transform=0, vrr=0, bitdepth=10})',
             ],
             check=False,
         )
-        time.sleep(0.8)
+        time.sleep(1.0)
         with DDC() as ddc:
             ver, _ = ddc.get_vcp(0xE0)
             if ver >= 0x0400:
-                ddc.set_vcp(0xEB, 240)  # ULMB VSync 240 Hz
-                ddc.set_vcp(0xE3, 155)  # Peak Brightness Boost 155/159
-        print("FPS profile active: 240 Hz · ULMB VSync · Peak Boost 155/159")
+                ddc.set_vcp(0xEB, 240)  # ULMB VSync 240 Hz (VRR off so DVS stays locked!)
+                ddc.set_vcp(0xE3, 135)  # Safe Peak Boost 135/159
+        print("FPS profile active: 240 Hz fixed (VRR off) · ULMB VSync · Safe Boost 135/159")
         return
     if args.cmd == "sota":
         import subprocess as sp
+
+        sp.run(
+            [
+                "hyprctl",
+                "eval",
+                'hl.monitor({output="DP-2", mode="2560x1440@143.97", position="0x0", scale=1, transform=0, vrr=2, bitdepth=10})',
+            ],
+            check=False,
+        )
 
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = STATE / "refresh.tmp"
